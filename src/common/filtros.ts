@@ -1,0 +1,1 @@
+export const FILTRO_UNIDAD_ACTIVA = "id_borrado <> 'S' AND jlv_estado <> 9";
