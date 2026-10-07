@@ -1,0 +1,11 @@
+CREATE TABLE api_usuarios (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  username VARCHAR(50) NOT NULL,
+  password_hash VARCHAR(255) NOT NULL,
+  nombre_operador VARCHAR(50) NOT NULL,
+  activo TINYINT(1) NOT NULL DEFAULT 1,
+  creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  ultimo_login DATETIME NULL DEFAULT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_api_usuarios_username (username)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

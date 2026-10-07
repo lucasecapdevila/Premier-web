@@ -5,6 +5,8 @@ import { DatabaseModule } from './database/database.module.js';
 import { HealthModule } from './health/health.module.js';
 import { ConfigModule } from '@nestjs/config';
 import { UnidadesModule } from './unidades/unidades.module.js';
+import { UsuariosModule } from './usuarios/usuarios.module.js';
+import { AuthModule } from './auth/auth.module.js';
 
 @Module({
   imports: [
@@ -13,7 +15,9 @@ import { UnidadesModule } from './unidades/unidades.module.js';
     }),
     DatabaseModule, 
     HealthModule,
-    UnidadesModule
+    UnidadesModule,
+    UsuariosModule,
+    AuthModule
   ],
   controllers: [AppController],
   providers: [AppService],
