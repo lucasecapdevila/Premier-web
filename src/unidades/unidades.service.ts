@@ -42,13 +42,13 @@ export class UnidadesService {
 
   async updateByUnicode(
     unicode: number,
-    cambios: UpdateUnidadDto,
+    dto: UpdateUnidadDto,
     operador: string,
   ) {
-    if (!cambios.motor && !cambios.chasis && !cambios.color) {
-      throw new BadRequestException(
-        'Debe enviar al menos un campo para actualizar',
-      );
+    const { remito, motivo, motor, chasis, color } = dto;
+
+    if (!motor && !chasis && !color) {
+      throw new BadRequestException('Debe enviar al menos un cambio (motor, chasis o color)');
     }
 
     const conn: PoolConnection = await this.pool.getConnection();
@@ -56,26 +56,96 @@ export class UnidadesService {
     try {
       await conn.beginTransaction();
 
-      const [filas] = await conn.query<RowDataPacket[]>(
-        `SELECT jlv_unicode, jlv_motor, jlv_chasis, jlv_color, jlv_codigomoto, jlv_remito 
+      // 1. Validar el remito en jlv_movim (existencia, estado y ventana de 24hs)
+      const [filasMovim] = await conn.query<RowDataPacket[]>(
+        `SELECT id, jlv_fecha, id_borrado, jlv_estado 
+         FROM jlv_movim 
+         WHERE jlv_nro = ? AND ${FILTRO_UNIDAD_ACTIVA} 
+         FOR UPDATE`,
+        [remito],
+      );
+
+      if (filasMovim.length === 0) {
+        throw new NotFoundException(`Remito ${remito} no encontrado o inactivo`);
+      }
+
+      // Validación de ventana de 24 horas (hoy o ayer en formato YYYYMMDD)
+      const fechaRemito = String(filasMovim[0].jlv_fecha);
+      const hoy = new Date();
+      const ayer = new Date();
+      ayer.setDate(hoy.getDate() - 1);
+
+      const formatearFecha = (d: Date) =>
+        d.getFullYear().toString() +
+        String(d.getMonth() + 1).padStart(2, '0') +
+        String(d.getDate()).padStart(2, '0');
+
+      const fechaHoyStr = formatearFecha(hoy);
+      const fechaAyerStr = formatearFecha(ayer);
+
+      if (fechaRemito !== fechaHoyStr && fechaRemito !== fechaAyerStr) {
+        throw new BadRequestException(
+          `El remito ${remito} excede la ventana de edición permitida (solo remitos de hoy o ayer)`,
+        );
+      }
+
+      // 2. Validar pertenencia de la unidad al remito vía jlv_motomov
+      const [filasPertenencia] = await conn.query<RowDataPacket[]>(
+        `SELECT id 
+         FROM jlv_motomov 
+         WHERE jlv_remitomov = ? AND jlv_unicode = ? AND ${FILTRO_UNIDAD_ACTIVA} 
+         LIMIT 1`,
+        [remito, unicode],
+      );
+
+      if (filasPertenencia.length === 0) {
+        throw new BadRequestException(
+          `La unidad ${unicode} no pertenece al remito ${remito} o no registra movimientos en él`,
+        );
+      }
+
+      // 3. Obtener la unidad actual bajo lock en jlv_detmotos
+      const [filasUnidad] = await conn.query<RowDataPacket[]>(
+        `SELECT id, jlv_unicode, jlv_motor, jlv_chasis, jlv_color, jlv_codigomoto, jlv_remito, jlv_estado 
          FROM jlv_detmotos 
          WHERE jlv_unicode = ? AND ${FILTRO_UNIDAD_ACTIVA} 
          FOR UPDATE`,
         [unicode],
       );
 
-      if (filas.length === 0) {
-        throw new NotFoundException(
-          `Unidad con unicode ${unicode} no encontrada o inactiva`,
-        );
+      if (filasUnidad.length === 0) {
+        throw new NotFoundException(`Unidad con unicode ${unicode} no encontrada o inactiva`);
       }
 
-      const unidadActual = filas[0];
+      const unidadActual = filasUnidad[0];
 
-      const nuevoMotor = cambios.motor ?? unidadActual.jlv_motor;
-      const nuevoChasis = cambios.chasis ?? unidadActual.jlv_chasis;
-      const nuevoColor = cambios.color ?? unidadActual.jlv_color;
+      // 4. Consultar rubro del artículo para validar si es 13 o 14
+      const [filasArticulo] = await conn.query<RowDataPacket[]>(
+        `SELECT jlv_rubro FROM jlv_articulo WHERE jlv_codigomoto = ? LIMIT 1`,
+        [unidadActual.jlv_codigomoto],
+      );
 
+      const rubro = filasArticulo.length > 0 ? Number(filasArticulo[0].jlv_rubro) : 0;
+
+      let nuevoMotor: string;
+      let nuevoChasis: string;
+
+      if (rubro === 13 || rubro === 14) {
+        if (motor || chasis) {
+          throw new BadRequestException(
+            `Los artículos de rubro ${rubro} no permiten modificar motor ni chasis (usan su unicode)`,
+          );
+        }
+        nuevoMotor = String(unicode);
+        nuevoChasis = String(unicode);
+      } else {
+        nuevoMotor = motor ?? unidadActual.jlv_motor;
+        nuevoChasis = chasis ?? unidadActual.jlv_chasis;
+      }
+
+      const nuevoColor = color ?? unidadActual.jlv_color;
+
+      // 5. Actualizar jlv_detmotos
       await conn.query(
         `UPDATE jlv_detmotos 
          SET jlv_motor = ?, jlv_chasis = ?, jlv_color = ? 
@@ -83,6 +153,7 @@ export class UnidadesService {
         [nuevoMotor, nuevoChasis, nuevoColor, unicode],
       );
 
+      // 6. Propagar cambios a jlv_motomov
       await conn.query(
         `UPDATE jlv_motomov 
          SET jlv_motor = ?, jlv_chasis = ?, jlv_color = ? 
@@ -90,6 +161,15 @@ export class UnidadesService {
         [nuevoMotor, nuevoChasis, nuevoColor, unicode],
       );
 
+      // 7. Actualizar jlv_motivo_edic en jlv_movim
+      await conn.query(
+        `UPDATE jlv_movim 
+         SET jlv_motivo_edic = ? 
+         WHERE jlv_nro = ? AND ${FILTRO_UNIDAD_ACTIVA}`,
+        [motivo, remito],
+      );
+
+      // 8. Registrar auditoría en hist_edic_unidad
       await conn.query(
         `INSERT INTO hist_edic_unidad (
           unicode,
@@ -115,9 +195,9 @@ export class UnidadesService {
         )`,
         [
           unicode,
-          unidadActual.jlv_remito ?? null,
+          remito,
           operador,
-          'Edición vía API',
+          motivo,
           unidadActual.jlv_motor,
           nuevoMotor,
           unidadActual.jlv_chasis,
@@ -134,6 +214,7 @@ export class UnidadesService {
       return {
         success: true,
         unicode,
+        remito,
         actualizado: {
           motor: nuevoMotor,
           chasis: nuevoChasis,
@@ -142,10 +223,7 @@ export class UnidadesService {
       };
     } catch (error) {
       await conn.rollback();
-      if (
-        error instanceof NotFoundException ||
-        error instanceof BadRequestException
-      ) {
+      if (error instanceof NotFoundException || error instanceof BadRequestException) {
         throw error;
       }
       throw new InternalServerErrorException(
