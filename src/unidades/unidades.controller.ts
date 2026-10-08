@@ -1,5 +1,17 @@
-import { Controller, DefaultValuePipe, Get, Param, ParseIntPipe, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  DefaultValuePipe,
+  Get,
+  Param,
+  ParseIntPipe,
+  Patch,
+  Query,
+} from '@nestjs/common';
 import { UnidadesService } from './unidades.service.js';
+import { UpdateUnidadDto } from './dto/update-unidad.dto.js';
+import { UsuarioActual } from '../auth/usuario-actual.decorator.js';
+import type { UsuarioAutenticado } from '../auth/jwt-auth.guard.js';
 
 @Controller('unidades')
 export class UnidadesController {
@@ -10,8 +22,17 @@ export class UnidadesController {
     return this.unidades.list(Math.min(Math.max(limit, 1), 100));
   }
 
-  @Get(':id')
-  findOne(@Param('id', ParseIntPipe) id: number) {
-    return this.unidades.findOne(id);
+  @Get(':unicode')
+  findByUnicode(@Param('unicode', ParseIntPipe) unicode: number) {
+    return this.unidades.findByUnicode(unicode);
+  }
+
+  @Patch(':unicode')
+  update(
+    @Param('unicode', ParseIntPipe) unicode: number,
+    @Body() dto: UpdateUnidadDto,
+    @UsuarioActual() usuario: UsuarioAutenticado,
+  ) {
+    return this.unidades.updateByUnicode(unicode, dto, usuario.operador);
   }
 }
