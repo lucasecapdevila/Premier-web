@@ -7,6 +7,7 @@ import { ConfigModule } from '@nestjs/config';
 import { UnidadesModule } from './unidades/unidades.module.js';
 import { UsuariosModule } from './usuarios/usuarios.module.js';
 import { AuthModule } from './auth/auth.module.js';
+import { RemitosModule } from './remitos/remitos.module.js';
 
 @Module({
   imports: [
@@ -17,7 +18,8 @@ import { AuthModule } from './auth/auth.module.js';
     HealthModule,
     UnidadesModule,
     UsuariosModule,
-    AuthModule
+    AuthModule,
+    RemitosModule
   ],
   controllers: [AppController],
   providers: [AppService],
