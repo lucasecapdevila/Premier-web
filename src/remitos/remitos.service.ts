@@ -3,11 +3,13 @@ import {
   Inject,
   Injectable,
   InternalServerErrorException,
+  NotFoundException,
 } from '@nestjs/common';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { MYSQL_POOL } from '../database/database.module.js';
 import { FILTRO_UNIDAD_ACTIVA } from '../common/filtros.js';
 import { CreateRemitoDto } from './dto/create-remito.dto.js';
+import { AnularRemitoDto } from './dto/anular-remito.dto.js';
 
 @Injectable()
 export class RemitosService {
@@ -480,5 +482,246 @@ export class RemitosService {
     });
 
     return resultado;
+  }
+
+  async anularRemito(numero: number, dto: AnularRemitoDto, operador: string) {
+    const { motivo } = dto;
+    const motivoLimpio = motivo.trim();
+
+    if (!motivoLimpio) {
+      throw new BadRequestException('El motivo de anulación es obligatorio');
+    }
+
+    const conn: PoolConnection = await this.pool.getConnection();
+
+    try {
+      await conn.beginTransaction();
+
+      // 1. Lock y validación de existencia del remito en jlv_movim
+      const [filasMovim] = await conn.query<RowDataPacket[]>(
+        `SELECT id, jlv_nro, jlv_de, jlv_a, jlv_fecha, id_borrado, jlv_estado
+         FROM jlv_movim
+         WHERE jlv_nro = ? AND ${FILTRO_UNIDAD_ACTIVA}
+         FOR UPDATE`,
+        [numero],
+      );
+
+      if (filasMovim.length === 0) {
+        throw new NotFoundException(
+          `Remito ${numero} no encontrado o ya se encuentra anulado`,
+        );
+      }
+
+      const primerMovim = filasMovim[0];
+      const origen = Number(primerMovim.jlv_de);
+      const destino = Number(primerMovim.jlv_a);
+      const esTraslado = origen !== 90;
+
+      // 2. Validación de ventana de 24 horas (hoy o ayer en YYYYMMDD)
+      const hoy = new Date();
+      const ayer = new Date();
+      ayer.setDate(hoy.getDate() - 1);
+      const formatYmd = (d: Date) =>
+        d.getFullYear().toString() +
+        String(d.getMonth() + 1).padStart(2, '0') +
+        String(d.getDate()).padStart(2, '0');
+
+      const fechaRemito = String(primerMovim.jlv_fecha);
+      if (fechaRemito !== formatYmd(hoy) && fechaRemito !== formatYmd(ayer)) {
+        throw new BadRequestException(
+          `El remito ${numero} excede la ventana permitida para anulación (solo remitos de hoy o ayer)`,
+        );
+      }
+
+      // 3. Reconstruir unidades asociadas desde jlv_motomov
+      const [filasUnidades] = await conn.query<RowDataPacket[]>(
+        `SELECT id, jlv_unicode, jlv_motor, jlv_chasis, jlv_color, jlv_codigomoto
+         FROM jlv_motomov
+         WHERE jlv_remitomov = ? AND id_borrado <> 'S' AND jlv_estado <> 9`,
+        [numero],
+      );
+
+      if (filasUnidades.length === 0) {
+        throw new BadRequestException(
+          `El remito ${numero} no registra unidades asociadas en el historial de movimientos`,
+        );
+      }
+
+      // 4. Validar trazabilidad bajo lock por cada unidad en jlv_detmotos
+      for (const u of filasUnidades) {
+        const [filasCheck] = await conn.query<RowDataPacket[]>(
+          `SELECT id, jlv_unicode, jlv_remito, jlv_sucursal, id_borrado, jlv_estado
+           FROM jlv_detmotos
+           WHERE jlv_unicode = ? AND ${FILTRO_UNIDAD_ACTIVA}
+           FOR UPDATE`,
+          [u.jlv_unicode],
+        );
+
+        if (filasCheck.length === 0) {
+          throw new BadRequestException(
+            `La unidad unicode ${u.jlv_unicode} (Motor: ${u.jlv_motor}) no se encuentra activa en el stock`,
+          );
+        }
+
+        const unidadStock = filasCheck[0];
+
+        // Regla: el remito a anular debe ser el último remito que tocó la unidad
+        if (Number(unidadStock.jlv_remito) !== numero) {
+          throw new BadRequestException(
+            `La unidad unicode ${u.jlv_unicode} registra movimientos posteriores (remito actual: ${unidadStock.jlv_remito}). No es posible anular este remito.`,
+          );
+        }
+
+        // Regla en traslados: la unidad debe encontrarse aún en la sucursal de destino
+        if (esTraslado && Number(unidadStock.jlv_sucursal) !== destino) {
+          throw new BadRequestException(
+            `La unidad unicode ${u.jlv_unicode} ya no se encuentra en la sucursal destino (${destino}). No es posible anular el traslado.`,
+          );
+        }
+      }
+
+      // Fechas para auditoría e historial
+      const ahora = new Date();
+      const fechaYmd = formatYmd(ahora);
+      const horaStr =
+        String(ahora.getHours()).padStart(2, '0') +
+        ':' +
+        String(ahora.getMinutes()).padStart(2, '0') +
+        ':' +
+        String(ahora.getSeconds()).padStart(2, '0');
+      const fechaDt = `${ahora.toISOString().slice(0, 10)} ${horaStr}`;
+
+      // 5. Baja lógica de la cabecera en jlv_movim y registro en sincronización
+      for (const mov of filasMovim) {
+        await conn.query(
+          `UPDATE jlv_movim
+           SET id_borrado = 'S', jlv_estado = 9, jlv_motivo_anula = ?
+           WHERE id = ?`,
+          [motivoLimpio, mov.id],
+        );
+
+        const resMovim = await this.incrementarTabla(
+          conn,
+          '/SISTROJO/FACTURA/TABLAS/MOVIM.DBF',
+        );
+
+        await this.insertarNetmysql(conn, resMovim.idciur, resMovim.idtabla, {
+          fechaDt,
+          hoyYmd: fechaYmd,
+          horaStr,
+        });
+      }
+
+      // 6. Procesar unidades: revertir en jlv_detmotos e insertar reversión en jlv_motomov
+      for (const u of filasUnidades) {
+        const resDetmotos = await this.incrementarTabla(
+          conn,
+          '/SISTROJO/FACTURA/TABLAS/DETMOTOS.DBF',
+        );
+
+        if (esTraslado) {
+          // Traslado: la unidad vuelve a la sucursal de origen
+          await conn.query(
+            `UPDATE jlv_detmotos
+             SET jlv_sucursal = ?, jlv_idciur = ?
+             WHERE jlv_unicode = ?`,
+            [origen, resDetmotos.idciur, u.jlv_unicode],
+          );
+        } else {
+          // Compras: baja lógica completa de la unidad
+          await conn.query(
+            `UPDATE jlv_detmotos
+             SET id_borrado = 'S', jlv_estado = 9, jlv_idciur = ?
+             WHERE jlv_unicode = ?`,
+            [resDetmotos.idciur, u.jlv_unicode],
+          );
+        }
+
+        await this.insertarNetmysql(
+          conn,
+          resDetmotos.idciur,
+          resDetmotos.idtabla,
+          {
+            fechaDt,
+            hoyYmd: fechaYmd,
+            horaStr,
+          },
+        );
+
+        // Movimiento de reversión en jlv_motomov
+        const resMotomov = await this.incrementarTabla(
+          conn,
+          '/SISTROJO/FACTURA/TABLAS/MOTOMOV.DBF',
+        );
+
+        // En caso de compras, la reversión vuelve hacia origen 90; en traslado va de destino a origen
+        const deReversion = destino;
+        const aReversion = origen;
+
+        await conn.query(
+          `INSERT INTO jlv_motomov (
+            id_borrado, jlv_unicode, jlv_motor, jlv_chasis, jlv_color,
+            jlvd_fechamov, jlv_fechamov, jlv_horamov, jlv_remitomov,
+            jlv_codigomoto, jlv_codexpo, jlv_expo, jlv_sucursal,
+            jlv_almacen, jlv_almdest, jlv_de, jlv_a, jlv_operador, jlv_estado, jlv_idciur
+          ) VALUES (
+            '', ?, ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, 0, '', 8,
+            100, 100, ?, ?, ?, 9, ?
+          )`,
+          [
+            u.jlv_unicode,
+            u.jlv_motor,
+            u.jlv_chasis,
+            u.jlv_color,
+            fechaDt,
+            fechaYmd,
+            horaStr,
+            numero,
+            u.jlv_codigomoto,
+            deReversion,
+            aReversion,
+            operador,
+            resMotomov.idciur,
+          ],
+        );
+
+        await this.insertarNetmysql(
+          conn,
+          resMotomov.idciur,
+          resMotomov.idtabla,
+          {
+            fechaDt,
+            hoyYmd: fechaYmd,
+            horaStr,
+          },
+        );
+      }
+
+      await conn.commit();
+
+      return {
+        success: true,
+        remito: numero,
+        tipo: esTraslado ? 'TRASLADO_REVERTIDO' : 'COMPRA_DADA_DE_BAJA',
+        motivo: motivoLimpio,
+        total_unidades_revertidas: filasUnidades.length,
+      };
+    } catch (error) {
+      await conn.rollback();
+      if (
+        error instanceof BadRequestException ||
+        error instanceof NotFoundException ||
+        error instanceof InternalServerErrorException
+      ) {
+        throw error;
+      }
+      throw new InternalServerErrorException(
+        `Error al anular el remito: ${(error as Error).message}`,
+      );
+    } finally {
+      conn.release();
+    }
   }
 }

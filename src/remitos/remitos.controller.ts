@@ -1,8 +1,9 @@
-import { Body, Controller, DefaultValuePipe, Get, ParseIntPipe, Post, Query } from '@nestjs/common';
+import { Body, Controller, DefaultValuePipe, Get, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
 import { RemitosService } from './remitos.service.js';
 import { CreateRemitoDto } from './dto/create-remito.dto.js';
 import { UsuarioActual } from '../auth/usuario-actual.decorator.js';
 import type { UsuarioAutenticado } from '../auth/jwt-auth.guard.js';
+import { AnularRemitoDto } from './dto/anular-remito.dto.js';
 
 @Controller('remitos')
 export class RemitosController {
@@ -22,5 +23,14 @@ export class RemitosController {
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
   ) {
     return this.remitosService.list(limit, page);
+  }
+
+  @Post(':numero/anular')
+  anularRemito(
+    @Param('numero', ParseIntPipe) numero: number,
+    @Body() dto: AnularRemitoDto,
+    @UsuarioActual() usuario: UsuarioAutenticado,
+  ) {
+    return this.remitosService.anularRemito(numero, dto, usuario.operador);
   }
 }
