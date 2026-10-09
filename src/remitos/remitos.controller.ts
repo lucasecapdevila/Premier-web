@@ -1,4 +1,4 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import { Body, Controller, DefaultValuePipe, Get, ParseIntPipe, Post, Query } from '@nestjs/common';
 import { RemitosService } from './remitos.service.js';
 import { CreateRemitoDto } from './dto/create-remito.dto.js';
 import { UsuarioActual } from '../auth/usuario-actual.decorator.js';
@@ -14,5 +14,13 @@ export class RemitosController {
     @UsuarioActual() usuario: UsuarioAutenticado,
   ) {
     return this.remitosService.crearRemito(dto, usuario.operador);
+  }
+
+  @Get()
+  list(
+    @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit: number,
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+  ) {
+    return this.remitosService.list(limit, page);
   }
 }

@@ -424,4 +424,61 @@ export class RemitosService {
       conn.release();
     }
   }
+
+  async list(limit = 50, page = 1) {
+    const lim = Math.min(Math.max(limit, 1), 100);
+    const offset = (Math.max(page, 1) - 1) * lim;
+
+    // Calculamos hoy y ayer en formato YYYYMMDD
+    const hoy = new Date();
+    const ayer = new Date();
+    ayer.setDate(hoy.getDate() - 1);
+
+    const formatYmd = (d: Date) =>
+      d.getFullYear().toString() +
+      String(d.getMonth() + 1).padStart(2, '0') +
+      String(d.getDate()).padStart(2, '0');
+
+    const fechaHoyStr = formatYmd(hoy);
+    const fechaAyerStr = formatYmd(ayer);
+
+    // Consulta consolidada: 1 fila por remito agrupando artículos
+    const [rows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT 
+        m.jlv_nro AS nro,
+        m.jlv_de AS de,
+        m.jlv_a AS a,
+        m.jlv_fecha AS fecha,
+        m.jlvd_fecha AS fecha_dt,
+        m.jlv_operador AS operador,
+        m.jlv_estado AS estado,
+        m.id_borrado AS id_borrado,
+        m.jlv_motivo_anula AS motivo_anula,
+        m.jlv_motivo_edic AS motivo_edic,
+        COUNT(m.id) AS total_articulos,
+        SUM(m.jlv_cantidad) AS total_unidades
+       FROM jlv_movim m
+       GROUP BY m.jlv_nro, m.jlv_de, m.jlv_a, m.jlv_fecha, m.jlvd_fecha, 
+                m.jlv_operador, m.jlv_estado, m.id_borrado, 
+                m.jlv_motivo_anula, m.jlv_motivo_edic
+       ORDER BY m.jlv_nro DESC
+       LIMIT ? OFFSET ?`,
+      [lim, offset],
+    );
+
+    const resultado = rows.map((r) => {
+      const fechaRemito = String(r.fecha);
+      const enVentana =
+        fechaRemito === fechaHoyStr || fechaRemito === fechaAyerStr;
+      const esAnulado = r.estado === 9 || r.id_borrado === 'S';
+
+      return {
+        ...r,
+        en_ventana_24h: enVentana,
+        es_anulado: esAnulado,
+      };
+    });
+
+    return resultado;
+  }
 }
