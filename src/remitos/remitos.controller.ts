@@ -1,9 +1,10 @@
-import { Body, Controller, DefaultValuePipe, Get, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
+import { Body, Controller, DefaultValuePipe, Get, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common';
 import { RemitosService } from './remitos.service.js';
 import { CreateRemitoDto } from './dto/create-remito.dto.js';
 import { UsuarioActual } from '../auth/usuario-actual.decorator.js';
 import type { UsuarioAutenticado } from '../auth/jwt-auth.guard.js';
 import { AnularRemitoDto } from './dto/anular-remito.dto.js';
+import { ReemplazarUnidadDto } from './dto/reemplazar-unidad.dto.js';
 
 @Controller('remitos')
 export class RemitosController {
@@ -32,5 +33,29 @@ export class RemitosController {
     @UsuarioActual() usuario: UsuarioAutenticado,
   ) {
     return this.remitosService.anularRemito(numero, dto, usuario.operador);
+  }
+
+  @Get(':numero/unidades-disponibles')
+  getUnidadesDisponibles(
+    @Param('numero', ParseIntPipe) numero: number,
+    @Query('codart', ParseIntPipe) codart: number,
+  ) {
+    return this.remitosService.getUnidadesDisponiblesParaReemplazo(
+      numero,
+      codart,
+    );
+  }
+
+  @Patch(':numero/reemplazar-unidad')
+  reemplazarUnidad(
+    @Param('numero', ParseIntPipe) numero: number,
+    @Body() dto: ReemplazarUnidadDto,
+    @UsuarioActual() usuario: UsuarioAutenticado,
+  ) {
+    return this.remitosService.reemplazarUnidad(
+      numero,
+      dto,
+      usuario.operador,
+    );
   }
 }
