@@ -10,6 +10,8 @@ import { MYSQL_POOL } from '../database/database.module.js';
 import { FILTRO_UNIDAD_ACTIVA } from '../common/filtros.js';
 import { CreateRemitoDto } from './dto/create-remito.dto.js';
 import { AnularRemitoDto } from './dto/anular-remito.dto.js';
+import { obtenerNombreColor } from '../common/catalogos.js';
+import { ReemplazarUnidadDto } from './dto/reemplazar-unidad.dto.js';
 
 @Injectable()
 export class RemitosService {
@@ -102,11 +104,15 @@ export class RemitosService {
     const { origen, destino, items } = dto;
 
     if (origen === 90 && destino !== 1) {
-      throw new BadRequestException('Para compras (origen 90), el destino debe ser 1 (Aguilares)');
+      throw new BadRequestException(
+        'Para compras (origen 90), el destino debe ser 1 (Aguilares)',
+      );
     }
 
     if (origen === destino) {
-      throw new BadRequestException('El origen y destino no pueden ser iguales');
+      throw new BadRequestException(
+        'El origen y destino no pueden ser iguales',
+      );
     }
 
     const esTraslado = origen !== 90;
@@ -120,7 +126,9 @@ export class RemitosService {
         `SELECT valor_actual FROM secuencias WHERE tipo = 'REMITO_SUC_8' AND estado = 0 FOR UPDATE`,
       );
       if (secRemitoRows.length === 0) {
-        throw new InternalServerErrorException('Secuencia REMITO_SUC_8 no configurada');
+        throw new InternalServerErrorException(
+          'Secuencia REMITO_SUC_8 no configurada',
+        );
       }
 
       const nroRemito = Number(secRemitoRows[0].valor_actual) + 1;
@@ -210,7 +218,9 @@ export class RemitosService {
               `SELECT valor_actual FROM secuencias WHERE tipo = 'nro_trz' AND estado = 0 FOR UPDATE`,
             );
             if (secTrzRows.length === 0) {
-              throw new InternalServerErrorException('Secuencia nro_trz no configurada');
+              throw new InternalServerErrorException(
+                'Secuencia nro_trz no configurada',
+              );
             }
 
             const proximoUnicode = Number(secTrzRows[0].valor_actual) + 1;
@@ -416,7 +426,10 @@ export class RemitosService {
       };
     } catch (error) {
       await conn.rollback();
-      if (error instanceof BadRequestException || error instanceof InternalServerErrorException) {
+      if (
+        error instanceof BadRequestException ||
+        error instanceof InternalServerErrorException
+      ) {
         throw error;
       }
       throw new InternalServerErrorException(
@@ -719,6 +732,358 @@ export class RemitosService {
       }
       throw new InternalServerErrorException(
         `Error al anular el remito: ${(error as Error).message}`,
+      );
+    } finally {
+      conn.release();
+    }
+  }
+
+  async getUnidadesDisponiblesParaReemplazo(
+    numeroRemito: number,
+    codart: number,
+  ) {
+    // 1. Obtener datos del remito
+    const [remitoRows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT jlv_nro, jlv_de, jlv_a, jlv_fecha, id_borrado, jlv_estado
+       FROM jlv_movim
+       WHERE jlv_nro = ? AND ${FILTRO_UNIDAD_ACTIVA}
+       LIMIT 1`,
+      [numeroRemito],
+    );
+
+    if (remitoRows.length === 0) {
+      throw new NotFoundException(
+        `Remito ${numeroRemito} no encontrado o inactivo`,
+      );
+    }
+
+    const remito = remitoRows[0];
+    const origen = Number(remito.jlv_de);
+
+    if (origen === 90) {
+      throw new BadRequestException(
+        'Los remitos de compra (origen 90) no admiten reemplazo de unidades de stock',
+      );
+    }
+
+    // 2. Unidades activas del artículo en la sucursal origen que no estén ya en este remito
+    const [disponibles] = await this.pool.query<RowDataPacket[]>(
+      `SELECT 
+        dm.id,
+        dm.jlv_unicode AS unicode,
+        dm.jlv_motor AS motor,
+        dm.jlv_chasis AS chasis,
+        dm.jlv_color AS color_codigo,
+        dm.jlv_codigomoto AS codart
+       FROM jlv_detmotos dm
+       WHERE dm.jlv_codigomoto = ?
+         AND dm.jlv_sucursal = ?
+         AND dm.jlv_remito <> ?
+         AND ${FILTRO_UNIDAD_ACTIVA}
+       ORDER BY dm.jlv_unicode ASC`,
+      [codart, origen, numeroRemito],
+    );
+
+    return disponibles.map((u) => ({
+      ...u,
+      color_nombre: obtenerNombreColor(u.color_codigo),
+    }));
+  }
+
+  async reemplazarUnidad(
+    numeroRemito: number,
+    dto: ReemplazarUnidadDto,
+    operador: string,
+  ) {
+    const { codart, unicode_saliente, unicode_entrante, motivo } = dto;
+
+    if (unicode_saliente === unicode_entrante) {
+      throw new BadRequestException('La unidad saliente y entrante no pueden ser la misma');
+    }
+
+    const conn: PoolConnection = await this.pool.getConnection();
+
+    try {
+      await conn.beginTransaction();
+
+      // 1. Validar remito bajo lock
+      const [filasMovim] = await conn.query<RowDataPacket[]>(
+        `SELECT id, jlv_nro, jlv_de, jlv_a, jlv_fecha, id_borrado, jlv_estado
+         FROM jlv_movim
+         WHERE jlv_nro = ? AND jlv_codart = ? AND ${FILTRO_UNIDAD_ACTIVA}
+         FOR UPDATE`,
+        [numeroRemito, codart],
+      );
+
+      if (filasMovim.length === 0) {
+        throw new NotFoundException(
+          `Remito ${numeroRemito} con artículo ${codart} no encontrado o inactivo`,
+        );
+      }
+
+      const movim = filasMovim[0];
+      const origen = Number(movim.jlv_de);
+      const destino = Number(movim.jlv_a);
+
+      if (origen === 90) {
+        throw new BadRequestException(
+          'Los remitos de compra no permiten reemplazo de unidades de stock',
+        );
+      }
+
+      // Ventana de 24 horas
+      const hoy = new Date();
+      const ayer = new Date();
+      ayer.setDate(hoy.getDate() - 1);
+      const formatYmd = (d: Date) =>
+        d.getFullYear().toString() +
+        String(d.getMonth() + 1).padStart(2, '0') +
+        String(d.getDate()).padStart(2, '0');
+
+      const fechaRemito = String(movim.jlv_fecha);
+      if (fechaRemito !== formatYmd(hoy) && fechaRemito !== formatYmd(ayer)) {
+        throw new BadRequestException(
+          `El remito ${numeroRemito} excede la ventana permitida para modificaciones (solo hoy o ayer)`,
+        );
+      }
+
+      // 2. Validar unidad saliente bajo lock
+      const [checkSaliente] = await conn.query<RowDataPacket[]>(
+        `SELECT id, jlv_unicode, jlv_motor, jlv_chasis, jlv_color, jlv_sucursal, jlv_remito
+         FROM jlv_detmotos
+         WHERE jlv_unicode = ? AND jlv_codigomoto = ? AND ${FILTRO_UNIDAD_ACTIVA}
+         FOR UPDATE`,
+        [unicode_saliente, codart],
+      );
+
+      if (checkSaliente.length === 0) {
+        throw new BadRequestException(
+          `La unidad saliente (${unicode_saliente}) no existe activa para el artículo ${codart}`,
+        );
+      }
+
+      const unidadSaliente = checkSaliente[0];
+
+      if (Number(unidadSaliente.jlv_remito) !== numeroRemito) {
+        throw new BadRequestException(
+          `La unidad saliente (${unicode_saliente}) registra movimientos posteriores. No se puede reemplazar.`,
+        );
+      }
+
+      if (Number(unidadSaliente.jlv_sucursal) !== destino) {
+        throw new BadRequestException(
+          `La unidad saliente (${unicode_saliente}) ya no se encuentra en la sucursal de destino (${destino})`,
+        );
+      }
+
+      // 3. Validar unidad entrante bajo lock
+      const [checkEntrante] = await conn.query<RowDataPacket[]>(
+        `SELECT id, jlv_unicode, jlv_motor, jlv_chasis, jlv_color, jlv_sucursal, jlv_remito
+         FROM jlv_detmotos
+         WHERE jlv_unicode = ? AND jlv_codigomoto = ? AND ${FILTRO_UNIDAD_ACTIVA}
+         FOR UPDATE`,
+        [unicode_entrante, codart],
+      );
+
+      if (checkEntrante.length === 0) {
+        throw new BadRequestException(
+          `La unidad entrante (${unicode_entrante}) no existe activa para el artículo ${codart}`,
+        );
+      }
+
+      const unidadEntrante = checkEntrante[0];
+
+      if (Number(unidadEntrante.jlv_sucursal) !== origen) {
+        throw new BadRequestException(
+          `La unidad entrante (${unicode_entrante}) no está disponible en la sucursal de origen (${origen})`,
+        );
+      }
+
+      // Fechas
+      const ahora = new Date();
+      const fechaYmd = formatYmd(ahora);
+      const horaStr =
+        String(ahora.getHours()).padStart(2, '0') +
+        ':' +
+        String(ahora.getMinutes()).padStart(2, '0') +
+        ':' +
+        String(ahora.getSeconds()).padStart(2, '0');
+      const fechaDt = `${ahora.toISOString().slice(0, 10)} ${horaStr}`;
+
+      // 4. Revertir unidad saliente a sucursal origen
+      const resSyncSaliente = await this.incrementarTabla(
+        conn,
+        '/SISTROJO/FACTURA/TABLAS/DETMOTOS.DBF',
+      );
+
+      await conn.query(
+        `UPDATE jlv_detmotos
+         SET jlv_sucursal = ?, jlv_idciur = ?
+         WHERE id = ?`,
+        [origen, resSyncSaliente.idciur, unidadSaliente.id],
+      );
+
+      await this.insertarNetmysql(
+        conn,
+        resSyncSaliente.idciur,
+        resSyncSaliente.idtabla,
+        { fechaDt, hoyYmd: fechaYmd, horaStr },
+      );
+
+      // Desactivar el movimiento erróneo previo en jlv_motomov para que Seguimiento de Stock lo ignore
+      await conn.query(
+        `UPDATE jlv_motomov
+         SET jlv_estado = 9, id_borrado = 'S'
+         WHERE jlv_remitomov = ? AND jlv_unicode = ? AND jlv_codigomoto = ?`,
+        [numeroRemito, unicode_saliente, codart],
+      );
+
+      // Movimiento de anulación/reversión en jlv_motomov con estado 9
+      const resSyncMotomovSaliente = await this.incrementarTabla(
+        conn,
+        '/SISTROJO/FACTURA/TABLAS/MOTOMOV.DBF',
+      );
+
+      await conn.query(
+        `INSERT INTO jlv_motomov (
+          id_borrado, jlv_unicode, jlv_motor, jlv_chasis, jlv_color,
+          jlvd_fechamov, jlv_fechamov, jlv_horamov, jlv_remitomov,
+          jlv_codigomoto, jlv_codexpo, jlv_expo, jlv_sucursal,
+          jlv_almacen, jlv_almdest, jlv_de, jlv_a, jlv_operador, jlv_estado, jlv_idciur
+        ) VALUES (
+          'S', ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, 0, '', 8,
+          100, 100, ?, ?, ?, 9, ?
+        )`,
+        [
+          unidadSaliente.jlv_unicode,
+          unidadSaliente.jlv_motor,
+          unidadSaliente.jlv_chasis,
+          unidadSaliente.jlv_color,
+          fechaDt,
+          fechaYmd,
+          horaStr,
+          numeroRemito,
+          codart,
+          destino,
+          origen,
+          operador,
+          resSyncMotomovSaliente.idciur,
+        ],
+      );
+
+      await this.insertarNetmysql(
+        conn,
+        resSyncMotomovSaliente.idciur,
+        resSyncMotomovSaliente.idtabla,
+        { fechaDt, hoyYmd: fechaYmd, horaStr },
+      );
+
+      // 5. Transferir unidad entrante a sucursal destino
+      const resSyncEntrante = await this.incrementarTabla(
+        conn,
+        '/SISTROJO/FACTURA/TABLAS/DETMOTOS.DBF',
+      );
+
+      await conn.query(
+        `UPDATE jlv_detmotos
+         SET jlv_sucursal = ?, jlv_remito = ?, jlv_idciur = ?
+         WHERE id = ?`,
+        [destino, numeroRemito, resSyncEntrante.idciur, unidadEntrante.id],
+      );
+
+      await this.insertarNetmysql(
+        conn,
+        resSyncEntrante.idciur,
+        resSyncEntrante.idtabla,
+        { fechaDt, hoyYmd: fechaYmd, horaStr },
+      );
+
+      // Movimiento regular para la unidad entrante en jlv_motomov
+      const resSyncMotomovEntrante = await this.incrementarTabla(
+        conn,
+        '/SISTROJO/FACTURA/TABLAS/MOTOMOV.DBF',
+      );
+
+      await conn.query(
+        `INSERT INTO jlv_motomov (
+          id_borrado, jlv_unicode, jlv_motor, jlv_chasis, jlv_color,
+          jlvd_fechamov, jlv_fechamov, jlv_horamov, jlv_remitomov,
+          jlv_codigomoto, jlv_codexpo, jlv_expo, jlv_sucursal,
+          jlv_almacen, jlv_almdest, jlv_de, jlv_a, jlv_operador, jlv_estado, jlv_idciur
+        ) VALUES (
+          '', ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, 0, '', 8,
+          100, 100, ?, ?, ?, 0, ?
+        )`,
+        [
+          unidadEntrante.jlv_unicode,
+          unidadEntrante.jlv_motor,
+          unidadEntrante.jlv_chasis,
+          unidadEntrante.jlv_color,
+          fechaDt,
+          fechaYmd,
+          horaStr,
+          numeroRemito,
+          codart,
+          origen,
+          destino,
+          operador,
+          resSyncMotomovEntrante.idciur,
+        ],
+      );
+
+      await this.insertarNetmysql(
+        conn,
+        resSyncMotomovEntrante.idciur,
+        resSyncMotomovEntrante.idtabla,
+        { fechaDt, hoyYmd: fechaYmd, horaStr },
+      );
+
+      // 6. Actualizar jlv_detmoto y jlv_motivo_edic en jlv_movim
+      const [unidadesActivasRemito] = await conn.query<RowDataPacket[]>(
+        `SELECT jlv_motor, jlv_chasis, jlv_color
+         FROM jlv_motomov
+         WHERE jlv_remitomov = ? AND jlv_codigomoto = ? AND id_borrado <> 'S' AND jlv_estado <> 9`,
+        [numeroRemito, codart],
+      );
+
+      const nuevoDetmoto = unidadesActivasRemito
+        .map((u) => `Motor: ${u.jlv_motor} | Chasis: ${u.jlv_chasis} | Color: ${u.jlv_color}`)
+        .join('\n');
+
+      await conn.query(
+        `UPDATE jlv_movim
+         SET jlv_detmoto = ?, jlv_motivo_edic = ?
+         WHERE id = ?`,
+        [nuevoDetmoto, motivo.trim(), movim.id],
+      );
+
+      await conn.commit();
+
+      return {
+        success: true,
+        remito: numeroRemito,
+        articulo: codart,
+        reemplazo: {
+          saliente: unicode_saliente,
+          entrante: unicode_entrante,
+        },
+        motivo: motivo.trim(),
+      };
+    } catch (error) {
+      await conn.rollback();
+      if (
+        error instanceof BadRequestException ||
+        error instanceof NotFoundException ||
+        error instanceof InternalServerErrorException
+      ) {
+        throw error;
+      }
+      throw new InternalServerErrorException(
+        `Error al reemplazar la unidad: ${(error as Error).message}`,
       );
     } finally {
       conn.release();
