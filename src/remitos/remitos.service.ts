@@ -930,7 +930,15 @@ export class RemitosService {
         { fechaDt, hoyYmd: fechaYmd, horaStr },
       );
 
-      // Movimiento de anulación/reversión para la unidad saliente en jlv_motomov
+      // Desactivar el movimiento erróneo previo en jlv_motomov para que Seguimiento de Stock lo ignore
+      await conn.query(
+        `UPDATE jlv_motomov
+         SET jlv_estado = 9, id_borrado = 'S'
+         WHERE jlv_remitomov = ? AND jlv_unicode = ? AND jlv_codigomoto = ?`,
+        [numeroRemito, unicode_saliente, codart],
+      );
+
+      // Movimiento de anulación/reversión en jlv_motomov con estado 9
       const resSyncMotomovSaliente = await this.incrementarTabla(
         conn,
         '/SISTROJO/FACTURA/TABLAS/MOTOMOV.DBF',
@@ -943,7 +951,7 @@ export class RemitosService {
           jlv_codigomoto, jlv_codexpo, jlv_expo, jlv_sucursal,
           jlv_almacen, jlv_almdest, jlv_de, jlv_a, jlv_operador, jlv_estado, jlv_idciur
         ) VALUES (
-          '', ?, ?, ?, ?,
+          'S', ?, ?, ?, ?,
           ?, ?, ?, ?,
           ?, 0, '', 8,
           100, 100, ?, ?, ?, 9, ?
