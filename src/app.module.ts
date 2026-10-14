@@ -8,6 +8,7 @@ import { UnidadesModule } from './unidades/unidades.module.js';
 import { UsuariosModule } from './usuarios/usuarios.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { RemitosModule } from './remitos/remitos.module.js';
+import { ArticulosModule } from './articulos/articulos.module.js';
 
 @Module({
   imports: [
@@ -19,7 +20,8 @@ import { RemitosModule } from './remitos/remitos.module.js';
     UnidadesModule,
     UsuariosModule,
     AuthModule,
-    RemitosModule
+    RemitosModule,
+    ArticulosModule
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -58,4 +58,13 @@ export class RemitosController {
       usuario.operador,
     );
   }
+
+  @Get('stock-disponible')
+    getStockDisponible(
+      @Query('codart', ParseIntPipe) codart: number,
+      @Query('sucursal', ParseIntPipe) sucursal: number,
+      @Query('search') search?: string,
+    ) {
+  return this.remitosService.getStockDisponible(codart, sucursal, search);
+  }
 }
