@@ -1089,4 +1089,36 @@ export class RemitosService {
       conn.release();
     }
   }
+
+  async getStockDisponible(codart: number, sucursal: number, search?: string) {
+  let query = `
+    SELECT
+      id,
+      jlv_unicode AS unicode,
+      jlv_motor AS motor,
+      jlv_chasis AS chasis,
+      jlv_color AS color_codigo,
+      jlv_sucursal AS sucursal
+    FROM jlv_detmotos
+    WHERE jlv_codigomoto = ?
+      AND jlv_sucursal = ?
+      AND ${FILTRO_UNIDAD_ACTIVA}
+  `;
+  const params: any[] = [codart, sucursal];
+
+  if (search && search.trim().length > 0) {
+    query += ` AND (jlv_motor LIKE ? OR jlv_chasis LIKE ?)`;
+    const patron = `%${search.trim()}%`;
+    params.push(patron, patron);
+  }
+
+  query += ` ORDER BY id ASC LIMIT 200`;
+
+  const [rows] = await this.pool.query<RowDataPacket[]>(query, params);
+
+  return rows.map((u) => ({
+    ...u,
+    color_nombre: obtenerNombreColor(u.color_codigo),
+  }));
+}
 }
