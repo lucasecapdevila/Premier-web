@@ -457,7 +457,7 @@ export class RemitosService {
     const fechaHoyStr = formatYmd(hoy);
     const fechaAyerStr = formatYmd(ayer);
 
-    // Consulta consolidada: 1 fila por remito agrupando artículos
+    // En src/remitos/remitos.service.ts -> método list()
     const [rows] = await this.pool.query<RowDataPacket[]>(
       `SELECT 
         m.jlv_nro AS nro,
@@ -472,12 +472,12 @@ export class RemitosService {
         m.jlv_motivo_edic AS motivo_edic,
         COUNT(m.id) AS total_articulos,
         SUM(m.jlv_cantidad) AS total_unidades
-       FROM jlv_movim m
-       GROUP BY m.jlv_nro, m.jlv_de, m.jlv_a, m.jlv_fecha, m.jlvd_fecha, 
+      FROM jlv_movim m
+      GROUP BY m.jlv_nro, m.jlv_de, m.jlv_a, m.jlv_fecha, m.jlvd_fecha, 
                 m.jlv_operador, m.jlv_estado, m.id_borrado, 
                 m.jlv_motivo_anula, m.jlv_motivo_edic
-       ORDER BY m.jlv_nro DESC
-       LIMIT ? OFFSET ?`,
+      ORDER BY m.jlv_fecha DESC, m.jlvd_fecha DESC, m.jlv_nro DESC
+      LIMIT ? OFFSET ?`,
       [lim, offset],
     );
 
@@ -798,7 +798,9 @@ export class RemitosService {
     const { codart, unicode_saliente, unicode_entrante, motivo } = dto;
 
     if (unicode_saliente === unicode_entrante) {
-      throw new BadRequestException('La unidad saliente y entrante no pueden ser la misma');
+      throw new BadRequestException(
+        'La unidad saliente y entrante no pueden ser la misma',
+      );
     }
 
     const conn: PoolConnection = await this.pool.getConnection();
@@ -1051,7 +1053,10 @@ export class RemitosService {
       );
 
       const nuevoDetmoto = unidadesActivasRemito
-        .map((u) => `Motor: ${u.jlv_motor} | Chasis: ${u.jlv_chasis} | Color: ${u.jlv_color}`)
+        .map(
+          (u) =>
+            `Motor: ${u.jlv_motor} | Chasis: ${u.jlv_chasis} | Color: ${u.jlv_color}`,
+        )
         .join('\n');
 
       await conn.query(
@@ -1091,7 +1096,7 @@ export class RemitosService {
   }
 
   async getStockDisponible(codart: number, sucursal: number, search?: string) {
-  let query = `
+    let query = `
     SELECT
       id,
       jlv_unicode AS unicode,
@@ -1104,21 +1109,21 @@ export class RemitosService {
       AND jlv_sucursal = ?
       AND ${FILTRO_UNIDAD_ACTIVA}
   `;
-  const params: any[] = [codart, sucursal];
+    const params: any[] = [codart, sucursal];
 
-  if (search && search.trim().length > 0) {
-    query += ` AND (jlv_motor LIKE ? OR jlv_chasis LIKE ?)`;
-    const patron = `%${search.trim()}%`;
-    params.push(patron, patron);
+    if (search && search.trim().length > 0) {
+      query += ` AND (jlv_motor LIKE ? OR jlv_chasis LIKE ?)`;
+      const patron = `%${search.trim()}%`;
+      params.push(patron, patron);
+    }
+
+    query += ` ORDER BY id ASC LIMIT 200`;
+
+    const [rows] = await this.pool.query<RowDataPacket[]>(query, params);
+
+    return rows.map((u) => ({
+      ...u,
+      color_nombre: obtenerNombreColor(u.color_codigo),
+    }));
   }
-
-  query += ` ORDER BY id ASC LIMIT 200`;
-
-  const [rows] = await this.pool.query<RowDataPacket[]>(query, params);
-
-  return rows.map((u) => ({
-    ...u,
-    color_nombre: obtenerNombreColor(u.color_codigo),
-  }));
-}
 }

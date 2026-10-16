@@ -13,4 +13,10 @@ export class HealthController {
     await this.pool.query('SELECT 1');
     return { status: 'ok', database: 'up' };
   }
+
+  @Get('db-actual')
+  async getDbActual() {
+    const [rows] = await this.pool.query('SELECT DATABASE() AS base_activa, CURRENT_USER() AS usuario');
+    return rows;
+  }
 }
