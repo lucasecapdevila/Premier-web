@@ -10,7 +10,7 @@ import { MYSQL_POOL } from '../database/database.module.js';
 import { FILTRO_UNIDAD_ACTIVA } from '../common/filtros.js';
 import { CreateRemitoDto } from './dto/create-remito.dto.js';
 import { AnularRemitoDto } from './dto/anular-remito.dto.js';
-import { obtenerNombreColor } from '../common/catalogos.js';
+import { obtenerNombreColor, obtenerNombreSucursal } from '../common/catalogos.js';
 import { ReemplazarUnidadDto } from './dto/reemplazar-unidad.dto.js';
 
 @Injectable()
@@ -496,6 +496,104 @@ export class RemitosService {
 
     return resultado;
   }
+
+  async findByNumero(numero: number) {
+  // 1. Obtener cabecera y artículos desde jlv_movim
+  const [cabeceraRows] = await this.pool.query<RowDataPacket[]>(
+    `SELECT 
+      m.id,
+      m.jlv_nro AS nro,
+      m.jlv_de AS de,
+      m.jlv_a AS a,
+      m.jlv_codart AS codart,
+      a.jlv_desc AS descripcion,
+      m.jlv_cantidad AS cantidad,
+      m.jlv_precio AS precio,
+      m.jlv_observa AS observa,
+      m.jlv_operador AS operador,
+      m.jlv_fecha AS fecha,
+      m.jlvd_fecha AS fecha_dt,
+      m.jlv_estado AS estado,
+      m.id_borrado AS id_borrado,
+      m.jlv_motivo_anula AS motivo_anula,
+      m.jlv_motivo_edic AS motivo_edic
+     FROM jlv_movim m
+     LEFT JOIN jlv_articulo a ON a.jlv_codart = m.jlv_codart
+     WHERE m.jlv_nro = ?
+     ORDER BY m.id ASC`,
+    [numero],
+  );
+
+  if (cabeceraRows.length === 0) {
+    throw new NotFoundException(`Remito ${numero} no encontrado`);
+  }
+
+  const primerItem = cabeceraRows[0];
+  const fechaRemito = String(primerItem.fecha);
+  const hoy = new Date();
+  const ayer = new Date();
+  ayer.setDate(hoy.getDate() - 1);
+
+  const formatYmd = (d: Date) =>
+    d.getFullYear().toString() +
+    String(d.getMonth() + 1).padStart(2, '0') +
+    String(d.getDate()).padStart(2, '0');
+
+  const enVentana =
+    fechaRemito === formatYmd(hoy) || fechaRemito === formatYmd(ayer);
+  const esAnulado =
+    primerItem.estado === 9 || primerItem.id_borrado === 'S';
+
+  // 2. Reconstruir unidades físicas históricas desde jlv_motomov
+  const [unidadesRows] = await this.pool.query<RowDataPacket[]>(
+    `SELECT 
+      mm.id,
+      mm.jlv_unicode AS unicode,
+      mm.jlv_motor AS motor,
+      mm.jlv_chasis AS chasis,
+      mm.jlv_color AS color_codigo,
+      mm.jlv_codigomoto AS codart,
+      a.jlv_desc AS descripcion,
+      mm.jlvd_fechamov AS fecha_mov,
+      mm.jlv_estado AS estado
+     FROM jlv_motomov mm
+     LEFT JOIN jlv_articulo a ON a.jlv_codart = mm.jlv_codigomoto
+     WHERE mm.jlv_remitomov = ? AND mm.id_borrado <> 'S' AND mm.jlv_estado <> 9
+     ORDER BY mm.id ASC`,
+    [numero],
+  );
+
+  const unidades = unidadesRows.map((u) => ({
+    ...u,
+    color_nombre: obtenerNombreColor(u.color_codigo),
+  }));
+
+  return {
+    remito: {
+      nro: primerItem.nro,
+      de: primerItem.de,
+      de_nombre: obtenerNombreSucursal(primerItem.de),
+      a: primerItem.a,
+      a_nombre: obtenerNombreSucursal(primerItem.a),
+      operador: primerItem.operador,
+      fecha: primerItem.fecha,
+      fecha_dt: primerItem.fecha_dt,
+      es_anulado: esAnulado,
+      en_ventana_24h: enVentana,
+      motivo_anula: primerItem.motivo_anula,
+      motivo_edic: primerItem.motivo_edic,
+    },
+    articulos: cabeceraRows.map((c) => ({
+      codart: c.codart,
+      descripcion: c.descripcion,
+      cantidad: Number(c.cantidad),
+      precio: Number(c.precio),
+      observa: c.observa,
+    })),
+    unidades,
+    total_unidades: unidades.length,
+  };
+}
 
   async anularRemito(numero: number, dto: AnularRemitoDto, operador: string) {
     const { motivo } = dto;

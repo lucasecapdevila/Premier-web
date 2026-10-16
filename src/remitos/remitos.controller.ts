@@ -26,6 +26,11 @@ export class RemitosController {
     return this.remitosService.list(limit, page);
   }
 
+  @Get(':numero')
+  findByNumero(@Param('numero', ParseIntPipe) numero: number) {
+    return this.remitosService.findByNumero(numero);
+  }
+
   @Post(':numero/anular')
   anularRemito(
     @Param('numero', ParseIntPipe) numero: number,

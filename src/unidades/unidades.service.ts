@@ -9,6 +9,7 @@ import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { MYSQL_POOL } from '../database/database.module.js';
 import { FILTRO_UNIDAD_ACTIVA } from '../common/filtros.js';
 import { UpdateUnidadDto } from './dto/update-unidad.dto.js';
+import { obtenerNombreColor } from '../common/catalogos.js';
 
 const COLUMNAS_UNIDAD =
   'jlv_unicode, jlv_motor, jlv_chasis, jlv_color, jlv_sucursal, jlv_remito, jlv_codigomoto';
@@ -23,6 +24,29 @@ export class UnidadesService {
       [limit],
     );
     return rows;
+  }
+
+  async findDisponiblesPorSucursal(sucursal: number, codart: number) {
+    const [rows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT 
+      id,
+      jlv_unicode AS unicode,
+      jlv_motor AS motor,
+      jlv_chasis AS chasis,
+      jlv_color AS color_codigo,
+      jlv_codigomoto AS codart
+        FROM jlv_detmotos
+        WHERE jlv_sucursal = ? 
+          AND jlv_codigomoto = ? 
+          AND ${FILTRO_UNIDAD_ACTIVA}
+        ORDER BY jlv_unicode ASC`,
+      [sucursal, codart],
+    );
+
+    return rows.map((u) => ({
+      ...u,
+      color_nombre: obtenerNombreColor(u.color_codigo),
+    }));
   }
 
   async findByUnicode(unicode: number) {
@@ -48,7 +72,9 @@ export class UnidadesService {
     const { remito, motivo, motor, chasis, color } = dto;
 
     if (!motor && !chasis && !color) {
-      throw new BadRequestException('Debe enviar al menos un cambio (motor, chasis o color)');
+      throw new BadRequestException(
+        'Debe enviar al menos un cambio (motor, chasis o color)',
+      );
     }
 
     const conn: PoolConnection = await this.pool.getConnection();
@@ -66,7 +92,9 @@ export class UnidadesService {
       );
 
       if (filasMovim.length === 0) {
-        throw new NotFoundException(`Remito ${remito} no encontrado o inactivo`);
+        throw new NotFoundException(
+          `Remito ${remito} no encontrado o inactivo`,
+        );
       }
 
       // Validación de ventana de 24 horas (hoy o ayer en formato YYYYMMDD)
@@ -114,7 +142,9 @@ export class UnidadesService {
       );
 
       if (filasUnidad.length === 0) {
-        throw new NotFoundException(`Unidad con unicode ${unicode} no encontrada o inactiva`);
+        throw new NotFoundException(
+          `Unidad con unicode ${unicode} no encontrada o inactiva`,
+        );
       }
 
       const unidadActual = filasUnidad[0];
@@ -125,7 +155,8 @@ export class UnidadesService {
         [unidadActual.jlv_codigomoto],
       );
 
-      const rubro = filasArticulo.length > 0 ? Number(filasArticulo[0].jlv_rubro) : 0;
+      const rubro =
+        filasArticulo.length > 0 ? Number(filasArticulo[0].jlv_rubro) : 0;
 
       let nuevoMotor: string;
       let nuevoChasis: string;
@@ -223,7 +254,10 @@ export class UnidadesService {
       };
     } catch (error) {
       await conn.rollback();
-      if (error instanceof NotFoundException || error instanceof BadRequestException) {
+      if (
+        error instanceof NotFoundException ||
+        error instanceof BadRequestException
+      ) {
         throw error;
       }
       throw new InternalServerErrorException(
