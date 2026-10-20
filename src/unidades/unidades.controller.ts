@@ -43,4 +43,9 @@ export class UnidadesController {
   ) {
     return this.unidades.updateByUnicode(unicode, dto, usuario.operador);
   }
+
+  @Get(':unicode/trazabilidad')
+  getTrazabilidad(@Param('unicode', ParseIntPipe) unicode: number) {
+    return this.unidades.getTrazabilidadByUnicode(unicode);
+  }
 }
